@@ -81,11 +81,11 @@
           <div class="row g-3 mb-4">
             <div class="col-md-6">
               <label class="form-label small fw-bold">Username <span class="text-danger">*</span></label>
-              <input type="text" name="username" class="form-control form-control-custom" placeholder="e.g. rahul_sharma" required autofocus>
+              <input type="text" name="username" class="form-control form-control-custom" placeholder="e.g. rahul_sharma" value="{{ form_data.username|default:'' }}" required autofocus>
             </div>
             <div class="col-md-6">
               <label class="form-label small fw-bold">Email Address <span class="text-danger">*</span></label>
-              <input type="email" name="email" class="form-control form-control-custom" placeholder="e.g. rahul@student.anit.edu" required>
+              <input type="email" name="email" class="form-control form-control-custom" placeholder="e.g. rahul@student.anit.edu" value="{{ form_data.email|default:'' }}" required>
             </div>
             <div class="col-md-6">
               <label class="form-label small fw-bold">Password <span class="text-danger">*</span></label>
@@ -101,15 +101,15 @@
           <div class="row g-3 mb-4">
             <div class="col-md-6">
               <label class="form-label small fw-bold">First Name <span class="text-danger">*</span></label>
-              <input type="text" name="first_name" class="form-control form-control-custom" placeholder="e.g. Rahul" required>
+              <input type="text" name="first_name" class="form-control form-control-custom" placeholder="e.g. Rahul" value="{{ form_data.first_name|default:'' }}" required>
             </div>
             <div class="col-md-6">
               <label class="form-label small fw-bold">Last Name</label>
-              <input type="text" name="last_name" class="form-control form-control-custom" placeholder="e.g. Sharma">
+              <input type="text" name="last_name" class="form-control form-control-custom" placeholder="e.g. Sharma" value="{{ form_data.last_name|default:'' }}">
             </div>
             <div class="col-md-6">
               <label class="form-label small fw-bold">Mobile Phone <span class="text-danger">*</span></label>
-              <input type="tel" name="phone" class="form-control form-control-custom" placeholder="+91-9876543210" required>
+              <input type="tel" name="phone" class="form-control form-control-custom" placeholder="+91-9876543210" value="{{ form_data.phone|default:'' }}" required>
             </div>
             <div class="col-md-6">
               <label class="form-label small fw-bold">Gender <span class="text-danger">*</span></label>

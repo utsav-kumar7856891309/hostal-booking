@@ -69,7 +69,7 @@ class Student(models.Model):
 
     @property
     def is_day_scholar(self):
-        return self.student_type == 'DAY_SCHOLAR' or self.current_bed is None
+        return self.student_type == 'DAY_SCHOLAR'
 
     @property
     def is_hostel_resident(self):

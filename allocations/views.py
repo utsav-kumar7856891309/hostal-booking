@@ -86,7 +86,7 @@ def room_booking_detail(request, bed_id):
         return redirect('dashboard_redirect')
 
     if student.student_type == 'DAY_SCHOLAR':
-        messages.warning(request, "Day Scholar is not eligible for hostel room booking.")
+        messages.warning(request, "The hostel booking slot is not for the day-scholar.")
         return redirect('student_dashboard')
 
     bed = get_object_or_404(Bed.objects.select_related('room', 'room__hostel', 'room__category'), id=bed_id)
@@ -137,7 +137,7 @@ def room_booking_confirm(request, bed_id):
         return redirect('dashboard_redirect')
 
     if student.student_type == 'DAY_SCHOLAR':
-        messages.warning(request, "Day Scholar is not eligible for hostel room booking.")
+        messages.warning(request, "The hostel booking slot is not for the day-scholar.")
         return redirect('student_dashboard')
 
     if student.account_status != 'ACTIVE':

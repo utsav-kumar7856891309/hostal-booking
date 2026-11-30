@@ -3,7 +3,7 @@ from django.urls import path, include
 from django.conf import settings
 from django.conf.urls.static import static
 
-from accounts.views import login_view, register_view, logout_view, dashboard_redirect, user_profile
+from accounts.views import login_view, forgot_password_view, register_view, logout_view, dashboard_redirect, user_profile
 from students.views import student_dashboard, create_exchange_request, propose_direct_exchange
 from hostels.views import (
     warden_dashboard, chief_warden_dashboard, admin_dashboard,
@@ -36,6 +36,7 @@ urlpatterns = [
     # Authentication & Registration
     path('', dashboard_redirect, name='index'),
     path('accounts/login/', login_view, name='login'),
+    path('accounts/forgot-password/', forgot_password_view, name='forgot_password'),
     path('accounts/register/', register_view, name='register'),
     path('accounts/logout/', logout_view, name='logout'),
     path('accounts/profile/', user_profile, name='user_profile'),

@@ -37,7 +37,7 @@
   <!-- Hostel Allocation Status Banner (compact, below Quick Actions) -->
   <div class="card border-0 shadow-sm mb-4" style="border-left: 4px solid var(--ums-orange) !important; border-radius: 10px;">
     <div class="card-body py-3 px-4">
-      {% if student.is_day_scholar or not student.current_bed %}
+      {% if student.is_day_scholar %}
         <div class="d-flex align-items-center justify-content-between flex-wrap gap-2">
           <div class="d-flex align-items-center gap-3">
             <div class="rounded-circle d-flex align-items-center justify-content-center text-white" style="width:48px;height:48px;background:var(--ums-orange);font-size:1.4rem;">
@@ -45,11 +45,26 @@
             </div>
             <div>
               <div class="fw-bold text-dark" style="font-size:1rem;">Day Scholar (Off-Campus)</div>
-              <div class="text-danger small fw-semibold"><i class="bi bi-exclamation-triangle-fill me-1"></i>Day Scholar is not eligible for hostel room booking.</div>
+              <div class="text-danger small fw-semibold"><i class="bi bi-exclamation-triangle-fill me-1"></i>The hostel booking slot is not for the day-scholar.</div>
             </div>
           </div>
           <a href="{% url 'my_financial_account' %}" class="btn text-white fw-bold px-4" style="background:var(--ums-orange);border-radius:8px;">
             <i class="bi bi-wallet2 me-1"></i> Fee Ledger
+          </a>
+        </div>
+      {% elif not student.current_bed %}
+        <div class="d-flex align-items-center justify-content-between flex-wrap gap-2">
+          <div class="d-flex align-items-center gap-3">
+            <div class="rounded-circle d-flex align-items-center justify-content-center text-white" style="width:48px;height:48px;background:var(--ums-orange);font-size:1.4rem;">
+              <i class="bi bi-door-open-fill"></i>
+            </div>
+            <div>
+              <div class="fw-bold text-dark" style="font-size:1rem;">No Hostel Room Allotted Yet</div>
+              <div class="text-muted small">Your student account is active &bull; Browse vacant beds and book your hostel room</div>
+            </div>
+          </div>
+          <a href="{% url 'room_booking_catalog' %}" class="btn text-white fw-bold px-4" style="background:var(--ums-orange);border-radius:8px;">
+            <i class="bi bi-building-add me-1"></i> Book Hostel Room
           </a>
         </div>
       {% else %}

@@ -2,6 +2,8 @@ from decimal import Decimal
 from django.shortcuts import render, redirect
 from django.contrib.auth import login, logout, authenticate
 from django.contrib.auth.decorators import login_required
+from django.contrib.auth.password_validation import validate_password
+from django.core.exceptions import ValidationError
 from django.contrib import messages
 from django.db import transaction, models
 from django.utils import timezone
@@ -10,6 +12,26 @@ from accounts.models import User
 from students.models import Student
 from finance.models import StudentAccount
 from audit.models import AuditEntry
+
+DAY_SCHOLAR_LOGIN_MSG = "The hostel booking slot is not for the day-scholar."
+
+
+def _resolve_user_by_login_id(login_id):
+    """Resolve a User from username, registration number, student ID, or email."""
+    user = User.objects.filter(username__iexact=login_id).first()
+    if user:
+        return user
+
+    student = Student.objects.filter(
+        models.Q(registration_number__iexact=login_id) |
+        models.Q(student_id__iexact=login_id) |
+        models.Q(email__iexact=login_id)
+    ).select_related('user').first()
+    if student and student.user:
+        return student.user
+
+    return User.objects.filter(email__iexact=login_id).first()
+
 
 def login_view(request):
     if request.user.is_authenticated:
@@ -24,25 +46,8 @@ def login_view(request):
             messages.error(request, "Please enter your User ID / Registration Number and Password.")
             return render(request, 'accounts/login.html')
 
-        # 1. Resolve login_id (Registration Number, Student ID, Email, or Username)
-        target_username = login_id
-        matched_user = User.objects.filter(username__iexact=login_id).first()
-
-        if matched_user:
-            target_username = matched_user.username
-        else:
-            student = Student.objects.filter(
-                models.Q(registration_number__iexact=login_id) |
-                models.Q(student_id__iexact=login_id) |
-                models.Q(email__iexact=login_id)
-            ).select_related('user').first()
-
-            if student and student.user:
-                target_username = student.user.username
-            else:
-                user_by_email = User.objects.filter(email__iexact=login_id).first()
-                if user_by_email:
-                    target_username = user_by_email.username
+        resolved_user = _resolve_user_by_login_id(login_id)
+        target_username = resolved_user.username if resolved_user else login_id
 
         user = authenticate(request, username=target_username, password=password)
 
@@ -53,23 +58,14 @@ def login_view(request):
 
             if user.is_student:
                 student = getattr(user, 'student_profile', None)
-                if student and student.is_day_scholar and portal != 'fee_accounts':
-                    messages.warning(
-                        request,
-                        "Day Scholar is not eligible for hostel booking."
-                    )
+                if not student or student.is_day_scholar:
+                    messages.warning(request, DAY_SCHOLAR_LOGIN_MSG)
                     return render(request, 'accounts/login.html')
 
                 login(request, user)
-                if student and student.is_day_scholar:
-                    messages.warning(
-                        request,
-                        "Day Scholar is not eligible for hostel booking."
-                    )
                 if portal == 'fee_accounts':
                     return redirect('my_financial_account')
-                else:
-                    return redirect('student_dashboard')
+                return redirect('student_dashboard')
             else:
                 login(request, user)
                 return redirect('dashboard_redirect')
@@ -79,17 +75,173 @@ def login_view(request):
 
     return render(request, 'accounts/login.html')
 
+
+def forgot_password_view(request):
+    if request.user.is_authenticated:
+        return redirect('dashboard_redirect')
+
+    if request.method == 'POST':
+        login_id = request.POST.get('username', '').strip()
+        email = request.POST.get('email', '').strip()
+        new_password = request.POST.get('new_password', '')
+        confirm_password = request.POST.get('confirm_password', '')
+        context = {'prefill_username': login_id, 'prefill_email': email}
+
+        if not login_id or not email or not new_password or not confirm_password:
+            messages.error(request, "All fields are required to reset your password.")
+            return render(request, 'accounts/forgot_password.html', context)
+
+        if new_password != confirm_password:
+            messages.error(request, "New password and confirmation password do not match.")
+            return render(request, 'accounts/forgot_password.html', context)
+
+        user = _resolve_user_by_login_id(login_id)
+        student = getattr(user, 'student_profile', None) if user else None
+        email_matches = bool(
+            user and (
+                (user.email and user.email.lower() == email.lower()) or
+                (student and student.email and student.email.lower() == email.lower())
+            )
+        )
+
+        if not user or not user.is_active or not email_matches:
+            messages.error(request, "No active account matched the provided User ID / Registration Number and Email.")
+            return render(request, 'accounts/forgot_password.html', context)
+
+        try:
+            validate_password(new_password, user=user)
+        except ValidationError as exc:
+            messages.error(request, " ".join(exc.messages))
+            return render(request, 'accounts/forgot_password.html', context)
+
+        user.set_password(new_password)
+        user.save(update_fields=['password'])
+
+        AuditEntry.objects.create(
+            actor=user,
+            action='PASSWORD_RESET',
+            entity_type='User',
+            entity_id=str(user.id),
+            description=f"Password reset completed via Forgot Password for user {user.username}."
+        )
+
+        messages.success(request, "Password reset successfully! Please log in with your new password.")
+        return redirect('login')
+
+    return render(request, 'accounts/forgot_password.html')
+
 def register_view(request):
     """
-    Public student self-registration is disabled.
-    Only pre-registered university students in the Central University Database can access the platform.
+    Allows a new student without an account to register directly on HostelX.
+    Creates User, Student (student_type='HOSTEL'), and StudentAccount, then
+    redirects to the room booking catalog.
     """
-    messages.info(
-        request,
-        "Public student sign-up is disabled. All students are pre-enrolled in the Central University Database. "
-        "Please log in using your University Registration Number (e.g. 12313714)."
-    )
-    return redirect('login')
+    if request.user.is_authenticated:
+        return redirect('dashboard_redirect')
+
+    if request.method == 'POST':
+        username = request.POST.get('username', '').strip()
+        password = request.POST.get('password', '')
+        confirm_password = request.POST.get('confirm_password', '')
+        first_name = request.POST.get('first_name', '').strip()
+        last_name = request.POST.get('last_name', '').strip()
+        email = request.POST.get('email', '').strip()
+        phone = request.POST.get('phone', '').strip()
+        gender = request.POST.get('gender', 'Male')
+        course = request.POST.get('course', 'B.Tech Computer Science')
+        department = request.POST.get('department', 'Computer Science & Engineering').strip()
+        academic_year = request.POST.get('academic_year', '1st Year')
+        admission_year = request.POST.get('admission_year', '2026').strip()
+        context = {'form_data': request.POST}
+
+        if not username or not email or not password or not first_name or not phone:
+            messages.error(request, "Please fill in all required registration fields.")
+            return render(request, 'accounts/register.html', context)
+
+        if password != confirm_password:
+            messages.error(request, "Passwords do not match.")
+            return render(request, 'accounts/register.html', context)
+
+        try:
+            validate_password(password)
+        except ValidationError as exc:
+            messages.error(request, " ".join(exc.messages))
+            return render(request, 'accounts/register.html', context)
+
+        if User.objects.filter(username__iexact=username).exists():
+            messages.error(request, f"Username '{username}' is already taken. Please choose another.")
+            return render(request, 'accounts/register.html', context)
+
+        if User.objects.filter(email__iexact=email).exists() or Student.objects.filter(email__iexact=email).exists():
+            messages.error(request, f"Email '{email}' is already registered.")
+            return render(request, 'accounts/register.html', context)
+
+        if gender not in ('Male', 'Female'):
+            gender = 'Male'
+
+        try:
+            adm_year_int = int(admission_year) if admission_year else 2026
+        except ValueError:
+            adm_year_int = 2026
+
+        with transaction.atomic():
+            user = User.objects.create_user(
+                username=username,
+                email=email,
+                password=password,
+                first_name=first_name,
+                last_name=last_name,
+                role=User.Role.STUDENT,
+                phone_number=phone,
+            )
+
+            base_code = ''.join(ch for ch in username.upper() if ch.isalnum() or ch == '_')[:18] or str(user.id)
+            stu_id = f"STU2026_{base_code}"
+            reg_no = f"REG2026_{base_code}"
+            if Student.objects.filter(models.Q(student_id=stu_id) | models.Q(registration_number=reg_no)).exists():
+                stu_id = f"STU2026_{user.id}"
+                reg_no = f"REG2026_{user.id}"
+
+            student = Student.objects.create(
+                user=user,
+                student_id=stu_id,
+                registration_number=reg_no,
+                full_name=f"{first_name} {last_name}".strip() or username,
+                email=email,
+                mobile_number=phone,
+                gender=gender,
+                student_type='HOSTEL',
+                course=course,
+                department=department or 'Engineering',
+                academic_year=academic_year,
+                admission_year=adm_year_int,
+                fee_status='PAID',
+                disciplinary_status='CLEAN',
+                account_status='ACTIVE',
+            )
+
+            StudentAccount.objects.create(
+                student=student,
+                balance=Decimal('0.00'),
+                outstanding_due=Decimal('0.00'),
+            )
+
+            AuditEntry.objects.create(
+                actor=user,
+                action='STUDENT_REGISTRATION',
+                entity_type='Student',
+                entity_id=str(student.id),
+                description=f"New student {student.full_name} ({student.student_id}) registered directly."
+            )
+
+            login(request, user)
+            messages.success(
+                request,
+                f"Account created successfully! Welcome to HostelX, {student.full_name}. You can now book your hostel room."
+            )
+            return redirect('room_booking_catalog')
+
+    return render(request, 'accounts/register.html')
 
 def logout_view(request):
     logout(request)

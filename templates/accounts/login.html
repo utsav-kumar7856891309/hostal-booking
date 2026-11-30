@@ -484,9 +484,17 @@
           </button>
 
           <!-- Forgot Password -->
-          <a href="#" class="forgot-link" onclick="alert('Please contact the University Central IT Helpdesk at helpdesk@university.edu or your Hostel Warden to reset your university credentials.'); return false;">
+          <a href="{% url 'forgot_password' %}" class="forgot-link">
             Forgot your password?
           </a>
+
+          <!-- New Student Registration -->
+          <div class="text-center mt-3 pt-3 border-top">
+            <span class="text-muted small">Don't have an account?</span>
+            <a href="{% url 'register' %}" class="fw-bold text-decoration-none ms-1" style="color: var(--ums-orange); font-size: 0.9rem;">
+              Create New Student Account
+            </a>
+          </div>
         </form>
       </div>
 

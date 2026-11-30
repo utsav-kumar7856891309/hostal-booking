@@ -39,10 +39,28 @@ class DirectBookingAndAdminTests(TestCase):
         self.client = Client()
 
     def test_student_registration_and_login(self):
-        # 1. Verify public registration is disabled and redirects to login
-        reg_response = self.client.get('/accounts/register/')
-        self.assertEqual(reg_response.status_code, 302)
-        self.assertEqual(reg_response.url, '/accounts/login/')
+        # 1. Verify public new student registration page renders and creates an account
+        reg_get = self.client.get('/accounts/register/')
+        self.assertEqual(reg_get.status_code, 200)
+
+        reg_post = self.client.post('/accounts/register/', {
+            'username': 'new_hostel_stu',
+            'email': 'newhostel@test.com',
+            'password': 'NewStudent@2026',
+            'confirm_password': 'NewStudent@2026',
+            'first_name': 'Kiran',
+            'last_name': 'Mehta',
+            'phone': '+91-9876543219',
+            'gender': 'Male',
+            'course': 'B.Tech Computer Science',
+            'department': 'CSE',
+            'academic_year': '1st Year',
+            'admission_year': '2026',
+        })
+        self.assertEqual(reg_post.status_code, 302)
+        self.assertEqual(reg_post.url, '/rooms/book/')
+        self.assertTrue(User.objects.filter(username='new_hostel_stu').exists())
+        self.client.logout()
 
         # 2. Create pre-enrolled Central University Day Scholar student
         user = User.objects.create_user(username='12313714', password='testpassword123', role=User.Role.STUDENT)
@@ -61,18 +79,35 @@ class DirectBookingAndAdminTests(TestCase):
         )
         StudentAccount.objects.create(student=student)
 
-        # 3. Test logging in with Registration Number (portal=hostel_booking shows Day Scholar warning)
+        # 3. Test Day Scholar login is blocked and shows the slot warning message
         login_res = self.client.post('/accounts/login/', {
             'username': '12313714',
             'password': 'testpassword123',
             'portal': 'hostel_booking'
         })
         self.assertEqual(login_res.status_code, 200)
-        self.assertContains(login_res, 'Day Scholar is not eligible for hostel booking.')
+        self.assertContains(login_res, 'The hostel booking slot is not for the day-scholar.')
+        self.assertFalse(login_res.wsgi_request.user.is_authenticated)
 
-        # 4. Day Scholar can still access Fee & Accounts portal
+        # 4. Test Hostel Resident login with portal=fee_accounts redirects to financial account
+        bed_res = Bed.objects.create(room=self.room1, bed_identifier='B2', status='OCCUPIED')
+        hostel_user = User.objects.create_user(username='hostel_stu', password='testpassword123', role=User.Role.STUDENT)
+        hostel_stu = Student.objects.create(
+            user=hostel_user,
+            student_id='STU_HOSTEL',
+            registration_number='REG_HOSTEL',
+            full_name='Hostel Student',
+            email='hostel@test.com',
+            mobile_number='9876543211',
+            gender='Male',
+            student_type='HOSTEL',
+            current_hostel=self.hostel_boys,
+            current_room=self.room1,
+            current_bed=bed_res,
+        )
+        StudentAccount.objects.create(student=hostel_stu)
         fee_login_res = self.client.post('/accounts/login/', {
-            'username': '12313714',
+            'username': 'REG_HOSTEL',
             'password': 'testpassword123',
             'portal': 'fee_accounts'
         })

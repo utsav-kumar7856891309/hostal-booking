@@ -63,8 +63,10 @@ class LoginAndDayScholarEligibilityTests(TestCase):
         self.assertEqual(res.status_code, 200)
         self.assertContains(res, "warden_ha")
         self.assertNotContains(res, "warden_boys_a")
-        self.assertContains(res, 'href="/accounts/forgot-password/"')
-        self.assertContains(res, 'href="/accounts/register/"')
+        self.assertNotContains(res, "Forgot your password?")
+        self.assertNotContains(res, "Create New Student Account")
+        self.assertNotContains(res, "/accounts/forgot-password/")
+        self.assertNotContains(res, "/accounts/register/")
 
     def test_warden_login_and_dashboard_access(self):
         res = self.client.post('/accounts/login/', {
@@ -116,61 +118,11 @@ class LoginAndDayScholarEligibilityTests(TestCase):
         self.bed.refresh_from_db()
         self.assertEqual(self.bed.status, 'VACANT')
 
-    def test_forgot_password_flow(self):
-        get_res = self.client.get('/accounts/forgot-password/')
-        self.assertEqual(get_res.status_code, 200)
+    def test_forgot_password_and_registration_removed(self):
+        forgot_res = self.client.get('/accounts/forgot-password/')
+        self.assertEqual(forgot_res.status_code, 404)
 
-        bad_res = self.client.post('/accounts/forgot-password/', {
-            'username': 'warden_ha',
-            'email': 'wrong@anit.edu.in',
-            'new_password': 'NewPass@2026',
-            'confirm_password': 'NewPass@2026',
-        })
-        self.assertEqual(bad_res.status_code, 200)
-        self.assertContains(bad_res, 'No active account matched')
-        self.warden_user.refresh_from_db()
-        self.assertTrue(self.warden_user.check_password('HostelX@2026'))
-
-        ok_res = self.client.post('/accounts/forgot-password/', {
-            'username': 'warden_ha',
-            'email': 'WARDEN_HA@ANIT.EDU.IN',
-            'new_password': 'NewPass@2026',
-            'confirm_password': 'NewPass@2026',
-        }, follow=True)
-        self.assertEqual(ok_res.redirect_chain[-1][0], '/accounts/login/')
-        self.assertContains(ok_res, 'Password reset successfully!')
-
-        login_res = self.client.post('/accounts/login/', {
-            'username': 'warden_ha',
-            'password': 'NewPass@2026',
-        }, follow=True)
-        self.assertEqual(login_res.redirect_chain[-1][0], '/dashboard/warden/')
-
-    def test_new_student_direct_registration_and_relogin(self):
-        reg_res = self.client.post('/accounts/register/', {
-            'username': 'fresh_student_01',
-            'email': 'fresh01@student.anit.edu.in',
-            'password': 'FreshUser@2026',
-            'confirm_password': 'FreshUser@2026',
-            'first_name': 'Vikash',
-            'last_name': 'Kumar',
-            'phone': '+91-9988776655',
-            'gender': 'Male',
-            'course': 'B.Tech Computer Science',
-            'department': 'Computer Science & Engineering',
-            'academic_year': '1st Year',
-            'admission_year': '2026',
-        }, follow=True)
-        self.assertEqual(reg_res.status_code, 200)
-        self.assertEqual(reg_res.redirect_chain[-1][0], '/rooms/book/')
-        self.assertContains(reg_res, 'Account created successfully!')
-
-        self.client.logout()
-        relogin_res = self.client.post('/accounts/login/', {
-            'username': 'fresh_student_01',
-            'password': 'FreshUser@2026',
-        }, follow=True)
-        self.assertEqual(relogin_res.status_code, 200)
-        self.assertEqual(relogin_res.redirect_chain[-1][0], '/dashboard/student/')
-        self.assertContains(relogin_res, 'Book Hostel Room')
+        reg_res = self.client.get('/accounts/register/')
+        self.assertEqual(reg_res.status_code, 302)
+        self.assertEqual(reg_res.url, '/accounts/login/')
 

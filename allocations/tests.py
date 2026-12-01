@@ -39,28 +39,10 @@ class DirectBookingAndAdminTests(TestCase):
         self.client = Client()
 
     def test_student_registration_and_login(self):
-        # 1. Verify public new student registration page renders and creates an account
-        reg_get = self.client.get('/accounts/register/')
-        self.assertEqual(reg_get.status_code, 200)
-
-        reg_post = self.client.post('/accounts/register/', {
-            'username': 'new_hostel_stu',
-            'email': 'newhostel@test.com',
-            'password': 'NewStudent@2026',
-            'confirm_password': 'NewStudent@2026',
-            'first_name': 'Kiran',
-            'last_name': 'Mehta',
-            'phone': '+91-9876543219',
-            'gender': 'Male',
-            'course': 'B.Tech Computer Science',
-            'department': 'CSE',
-            'academic_year': '1st Year',
-            'admission_year': '2026',
-        })
-        self.assertEqual(reg_post.status_code, 302)
-        self.assertEqual(reg_post.url, '/rooms/book/')
-        self.assertTrue(User.objects.filter(username='new_hostel_stu').exists())
-        self.client.logout()
+        # 1. Verify public registration is disabled and redirects to login
+        reg_response = self.client.get('/accounts/register/')
+        self.assertEqual(reg_response.status_code, 302)
+        self.assertEqual(reg_response.url, '/accounts/login/')
 
         # 2. Create pre-enrolled Central University Day Scholar student
         user = User.objects.create_user(username='12313714', password='testpassword123', role=User.Role.STUDENT)

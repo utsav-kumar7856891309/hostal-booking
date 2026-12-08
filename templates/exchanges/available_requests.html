@@ -53,6 +53,64 @@
     </div>
   </div>
 
+  <!-- Incoming Proposals Waiting for Your Acceptance -->
+  {% if pending_my_acceptance %}
+    <div class="card border-warning shadow-sm mb-4" style="border-width: 2px; background: #fffbeb;">
+      <div class="card-body p-3">
+        <div class="d-flex align-items-center gap-2 mb-2">
+          <i class="bi bi-bell-fill text-warning fs-5"></i>
+          <h5 class="fw-bold text-dark mb-0">Matched Swap Proposal{{ pending_my_acceptance|length|pluralize }} Waiting for Your Acceptance</h5>
+        </div>
+        {% for part in pending_my_acceptance %}
+          <div class="d-flex flex-wrap align-items-center justify-content-between gap-3 p-3 bg-white rounded border {% if not forloop.last %}mb-2{% endif %}">
+            <div>
+              <div class="fw-bold text-primary">{{ part.proposal.proposal_code }} ({{ part.proposal.cycle_length }}-Party Cycle)</div>
+              <div class="small text-dark">
+                Your Move: <span class="text-danger fw-semibold">{{ part.from_bed.full_code }}</span> &rarr;
+                <span class="text-success fw-bold">{{ part.to_bed.full_code }}</span>
+                ({{ part.to_bed.room.hostel.name }} &bull; {{ part.to_bed.room.category.name }})
+              </div>
+              <div class="small text-muted">
+                {% for other in part.proposal.participants.all %}
+                  {{ other.student.full_name }} ({{ other.get_status_display }}){% if not forloop.last %} &bull; {% endif %}
+                {% endfor %}
+              </div>
+            </div>
+            <div class="d-flex flex-wrap gap-2">
+              <form method="post" action="{% url 'accept_proposal' part.proposal.id %}">
+                {% csrf_token %}
+                <button type="submit" class="btn btn-success btn-sm fw-bold px-3">
+                  <i class="bi bi-check-lg me-1"></i> Accept Swap
+                </button>
+              </form>
+              <form method="post" action="{% url 'decline_proposal' part.proposal.id %}">
+                {% csrf_token %}
+                <button type="submit" class="btn btn-outline-danger btn-sm px-3">
+                  <i class="bi bi-x-lg me-1"></i> Decline
+                </button>
+              </form>
+              <a href="{% url 'proposal_detail' part.proposal.id %}" class="btn btn-outline-primary btn-sm">
+                View Details
+              </a>
+            </div>
+          </div>
+        {% endfor %}
+      </div>
+    </div>
+  {% elif student and student.current_bed and not is_student_eligible %}
+    <div class="alert alert-warning d-flex flex-wrap align-items-center justify-content-between gap-2 mb-4 shadow-sm">
+      <div class="small">
+        <i class="bi bi-info-circle-fill me-1"></i>
+        <b>Exchange Status:</b> {{ eligibility_msg }}
+      </div>
+      {% if active_proposal %}
+        <a href="{% url 'proposal_detail' active_proposal.id %}" class="btn btn-sm btn-warning fw-semibold">
+          Manage Proposal {{ active_proposal.proposal_code }} &rarr;
+        </a>
+      {% endif %}
+    </div>
+  {% endif %}
+
   <!-- Filter & Search Toolbar -->
   <div class="card card-custom mb-4">
     <div class="card-body p-3">
@@ -126,7 +184,7 @@
           <div class="card h-100 card-custom border-0 shadow-sm" style="border-radius: 10px; transition: transform 0.15s ease, box-shadow 0.15s ease;">
             
             <!-- Card Top Header -->
-            <div class="card-header bg-white border-bottom py-3 px-3 d-flex align-items-center justify-content-between">
+            <div class="card-header bg-white border-bottom py-3 px-3 d-flex align-items-center justify-content-between flex-wrap gap-1">
               <div>
                 <span class="badge" style="background: var(--ums-orange); font-size: 0.8rem;">
                   <i class="bi bi-door-closed me-1"></i> {{ req.current_bed.full_code }}
@@ -135,9 +193,14 @@
                   Floor {{ req.current_bed.room.floor }}
                 </span>
               </div>
-              <span class="badge {% if req.current_bed.room.category.is_ac %}bg-info text-dark{% else %}bg-secondary{% endif %}" style="font-size: 0.72rem;">
-                {{ req.current_bed.room.category.name }}
-              </span>
+              <div class="d-flex align-items-center gap-1">
+                <span class="badge bg-success bg-opacity-10 text-success border border-success" style="font-size: 0.7rem;">
+                  {{ req.get_status_display }}
+                </span>
+                <span class="badge {% if req.current_bed.room.category.is_ac %}bg-info text-dark{% else %}bg-secondary{% endif %}" style="font-size: 0.72rem;">
+                  {{ req.current_bed.room.category.name }}
+                </span>
+              </div>
             </div>
 
             <!-- Card Body -->
@@ -196,13 +259,32 @@
             <!-- Card Footer & Action -->
             <div class="card-footer bg-white border-top p-3 pt-2">
               {% if student and req.student_id == student.id %}
-                <span class="badge bg-secondary p-2 d-block text-center" style="font-size: 0.8rem;">
-                  <i class="bi bi-person-check me-1"></i> Your Active Request
-                </span>
+                {% if req.status == 'MATCHED' and active_proposal %}
+                  <a href="{% url 'proposal_detail' active_proposal.id %}" class="btn btn-sm btn-primary fw-bold w-100">
+                    <i class="bi bi-arrow-repeat me-1"></i> Matched ({{ active_proposal.get_status_display }}) &mdash; Open Proposal
+                  </a>
+                {% else %}
+                  <span class="badge bg-secondary p-2 d-block text-center" style="font-size: 0.8rem;">
+                    <i class="bi bi-person-check me-1"></i> Your Request ({{ req.get_status_display }})
+                  </span>
+                {% endif %}
               {% elif student and student.current_bed %}
-                <a href="{% url 'propose_direct_exchange' %}?target={{ req.student.id }}" class="btn btn-sm text-white fw-bold w-100 shadow-sm" style="background: var(--ums-orange); border-radius: 6px;">
-                  <i class="bi bi-arrow-repeat me-1"></i> Propose 1-on-1 Swap
-                </a>
+                {% if not is_student_eligible %}
+                  <button class="btn btn-sm btn-light border w-100 text-muted" disabled style="font-size: 0.8rem;">
+                    <i class="bi bi-exclamation-circle me-1"></i> Complete Active Proposal / Eligibility First
+                  </button>
+                {% elif req.id in matching_req_ids %}
+                  <form method="post" action="{% url 'accept_exchange_request' req.id %}">
+                    {% csrf_token %}
+                    <button type="submit" class="btn btn-sm btn-success fw-bold w-100 shadow-sm" style="border-radius: 6px;">
+                      <i class="bi bi-check-circle-fill me-1"></i> Accept &amp; Swap (Matches Criteria)
+                    </button>
+                  </form>
+                {% else %}
+                  <a href="{% url 'propose_direct_exchange' %}?target={{ req.student.id }}" class="btn btn-sm text-white fw-bold w-100 shadow-sm" style="background: var(--ums-orange); border-radius: 6px;">
+                    <i class="bi bi-arrow-repeat me-1"></i> Propose 1-on-1 Swap
+                  </a>
+                {% endif %}
               {% else %}
                 <button class="btn btn-sm btn-light border w-100 text-muted" disabled style="font-size: 0.8rem;">
                   <i class="bi bi-lock me-1"></i> Active Bed Required to Swap

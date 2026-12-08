@@ -4,7 +4,7 @@ from django.conf import settings
 from django.conf.urls.static import static
 
 from accounts.views import login_view, register_view, logout_view, dashboard_redirect, user_profile
-from students.views import student_dashboard, create_exchange_request, propose_direct_exchange
+from students.views import student_dashboard, create_exchange_request, propose_direct_exchange, cancel_exchange_request
 from hostels.views import (
     warden_dashboard, chief_warden_dashboard, admin_dashboard,
     hostel_occupancy_view, hostel_residents_view
@@ -17,7 +17,8 @@ from hostels.admin_views import (
 from reports.views import dean_dashboard
 from exchanges.views import (
     proposal_detail, accept_proposal, decline_proposal,
-    execute_proposal_now, find_matches, available_exchange_requests
+    execute_proposal_now, find_matches, available_exchange_requests,
+    accept_exchange_request
 )
 from approvals.views import approval_detail, warden_approvals_queue
 from finance.views import (
@@ -72,6 +73,8 @@ urlpatterns = [
     # Exchanges & Matching
     path('exchanges/available/', available_exchange_requests, name='available_exchange_requests'),
     path('exchanges/create/', create_exchange_request, name='create_exchange_request'),
+    path('exchanges/requests/<int:request_id>/accept/', accept_exchange_request, name='accept_exchange_request'),
+    path('exchanges/requests/<int:request_id>/cancel/', cancel_exchange_request, name='cancel_exchange_request'),
     path('exchanges/propose-direct/', propose_direct_exchange, name='propose_direct_exchange'),
     path('exchanges/proposals/<int:proposal_id>/', proposal_detail, name='proposal_detail'),
     path('exchanges/proposals/<int:proposal_id>/accept/', accept_proposal, name='accept_proposal'),

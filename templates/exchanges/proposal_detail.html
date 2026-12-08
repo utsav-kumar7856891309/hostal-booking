@@ -13,7 +13,16 @@
           <span class="badge bg-primary px-3 py-2">{{ proposal.cycle_length }}-Party Cyclic Exchange</span>
         </div>
         <p class="text-muted small mb-0">
-          Created {{ proposal.created_at|date:"M d, Y H:i" }} • Deadline: <span class="fw-bold text-danger">{{ proposal.expires_at|date:"M d, Y H:i" }}</span> ({{ proposal.expires_at|timeuntil }} remaining)
+          Created {{ proposal.created_at|date:"M d, Y H:i" }}
+          {% if proposal.status == 'COMPLETED' %}
+            • <span class="fw-bold text-success">Completed {{ proposal.completed_at|date:"M d, Y H:i" }}</span>
+          {% elif proposal.status == 'REJECTED' or proposal.status == 'EXPIRED' or proposal.status == 'CANCELLED' %}
+            • <span class="fw-bold text-danger">Closed ({{ proposal.get_status_display }})</span>
+          {% elif proposal.is_expired %}
+            • <span class="fw-bold text-danger">Expired on {{ proposal.expires_at|date:"M d, Y H:i" }}</span>
+          {% else %}
+            • Deadline: <span class="fw-bold text-danger">{{ proposal.expires_at|date:"M d, Y H:i" }}</span> ({{ proposal.expires_at|timeuntil }} remaining)
+          {% endif %}
         </p>
       </div>
 
@@ -81,14 +90,21 @@
   </div>
 
   <!-- Participant Action Card (If logged in user is a student participant) -->
-  {% if my_participant and proposal.status == 'PROPOSED' %}
+  {% if my_participant and proposal.status == 'PROPOSED' and not proposal.is_expired %}
     <div class="card card-custom p-4 mb-4 border-primary bg-primary bg-opacity-10">
       <div class="d-flex flex-wrap align-items-center justify-content-between gap-3">
         <div>
-          <h5 class="fw-bold text-navy mb-1">Your Decision is Required</h5>
-          <p class="text-muted small mb-0">
-            Current Status: <b>{{ my_participant.get_status_display }}</b>. Accept to proceed to warden authorization, or decline to cancel this exchange.
-          </p>
+          {% if my_participant.status == 'ACCEPTED' %}
+            <h5 class="fw-bold text-navy mb-1">Waiting for Partner Acceptance</h5>
+            <p class="text-muted small mb-0">
+              You have <b>Accepted</b> this proposal. It will automatically move to warden approval once all other participants accept.
+            </p>
+          {% else %}
+            <h5 class="fw-bold text-navy mb-1">Your Decision is Required</h5>
+            <p class="text-muted small mb-0">
+              Current Status: <b>{{ my_participant.get_status_display }}</b>. Accept to proceed to warden authorization, or decline to cancel this exchange.
+            </p>
+          {% endif %}
         </div>
         <div class="d-flex gap-2">
           {% if my_participant.status != 'ACCEPTED' %}
@@ -102,7 +118,7 @@
           <form method="post" action="{% url 'decline_proposal' proposal.id %}">
             {% csrf_token %}
             <button type="submit" class="btn btn-outline-danger px-3">
-              <i class="bi bi-x-lg me-1"></i> Decline
+              <i class="bi bi-x-lg me-1"></i> {% if my_participant.status == 'ACCEPTED' %}Withdraw Proposal{% else %}Decline{% endif %}
             </button>
           </form>
         </div>
@@ -114,7 +130,7 @@
   <div class="card card-custom mb-4">
     <div class="card-header-custom">
       <h5 class="card-title-custom"><i class="bi bi-cash-coin text-success"></i> Financial Settlement Breakdown</h5>
-      {% if proposal.status in 'APPROVED_BY_WARDENS PAYMENT_PENDING' %}
+      {% if proposal.status == 'APPROVED_BY_WARDENS' or proposal.status == 'PAYMENT_PENDING' %}
         <a href="{% url 'financial_settle' proposal.id %}" class="btn btn-sm btn-success">
           <i class="bi bi-wallet2 me-1"></i> Open Payment / Settlement
         </a>

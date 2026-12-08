@@ -3,6 +3,7 @@ from django.contrib.auth.decorators import login_required
 from django.contrib import messages
 
 from exchanges.models import ExchangeProposal
+from exchanges.services import expire_proposal_if_needed
 from approvals.models import WardenApproval
 from approvals.services import warden_approve_proposal, warden_reject_proposal
 from hostels.models import Hostel
@@ -15,13 +16,23 @@ def approval_detail(request, proposal_id):
         messages.error(request, "Permission denied.")
         return redirect('dashboard_redirect')
 
+    expire_proposal_if_needed(proposal)
     warden = getattr(user, 'warden_profile', None)
+    is_oversight = user.is_chief_warden or user.is_admin_user
 
     # Determine which hostel this warden can approve for
-    if user.is_chief_warden or user.is_admin_user:
-        # Chief warden or admin can approve for any pending hostel on this proposal
-        pending_hostel_approval = proposal.warden_approvals.filter(status='PENDING').first()
-        target_hostel = pending_hostel_approval.hostel if pending_hostel_approval else proposal.participants.first().from_bed.room.hostel
+    if is_oversight:
+        requested_hostel_id = request.POST.get('hostel_id') or request.GET.get('hostel_id')
+        if requested_hostel_id and str(requested_hostel_id).isdigit():
+            target_hostel = get_object_or_404(Hostel, id=int(requested_hostel_id))
+        else:
+            pending_hostel_approval = proposal.warden_approvals.filter(status='PENDING').first()
+            first_approval = pending_hostel_approval or proposal.warden_approvals.first()
+            if first_approval:
+                target_hostel = first_approval.hostel
+            else:
+                first_part = proposal.participants.first()
+                target_hostel = first_part.from_bed.room.hostel if first_part else None
     elif warden and warden.hostel:
         target_hostel = warden.hostel
     else:
@@ -30,14 +41,14 @@ def approval_detail(request, proposal_id):
     if request.method == 'POST':
         action = request.POST.get('action')
         remarks = request.POST.get('remarks', '')
-        hostel_id = request.POST.get('hostel_id')
-
-        if hostel_id:
-            target_hostel = get_object_or_404(Hostel, id=hostel_id)
 
         if not target_hostel:
             messages.error(request, "Target hostel for approval could not be determined.")
             return redirect('warden_dashboard')
+
+        if not is_oversight and not proposal.warden_approvals.filter(hostel=target_hostel).exists():
+            messages.error(request, f"You are not an approving authority for {proposal.proposal_code}.")
+            return redirect('warden_approvals_queue')
 
         if action == 'approve':
             ok, msg = warden_approve_proposal(proposal, warden, target_hostel, remarks=remarks)
@@ -56,13 +67,25 @@ def approval_detail(request, proposal_id):
         return redirect(next_url)
 
     participants = proposal.participants.select_related('student', 'from_bed', 'to_bed', 'from_bed__room', 'to_bed__room').all()
-    warden_approvals = proposal.warden_approvals.select_related('hostel', 'warden').all()
+    warden_approvals = proposal.warden_approvals.select_related('hostel', 'warden', 'warden__user').all()
+    pending_approvals_list = [wa for wa in warden_approvals if wa.status == 'PENDING']
+    target_approval = proposal.warden_approvals.filter(hostel=target_hostel).first() if target_hostel else None
+    can_decide = (
+        proposal.status in ['PENDING_WARDEN_APPROVAL', 'ACCEPTED_BY_ALL']
+        and not proposal.is_expired
+        and target_approval is not None
+        and target_approval.status == 'PENDING'
+    )
 
     context = {
         'proposal': proposal,
         'participants': participants,
         'warden_approvals': warden_approvals,
+        'pending_approvals_list': pending_approvals_list,
         'target_hostel': target_hostel,
+        'target_approval': target_approval,
+        'can_decide': can_decide,
+        'is_oversight': is_oversight,
         'warden': warden,
     }
     return render(request, 'approvals/detail.html', context)
@@ -80,18 +103,21 @@ def warden_approvals_queue(request):
 
     warden = getattr(user, 'warden_profile', None)
     selected_hostel_code = request.GET.get('hostel')
+    is_oversight = user.is_chief_warden or user.is_admin_user
 
     if selected_hostel_code:
         hostel = get_object_or_404(Hostel, code=selected_hostel_code)
-    elif warden and warden.hostel:
+    elif warden and warden.hostel and not is_oversight:
         hostel = warden.hostel
-    else:
+    elif not is_oversight:
         hostel = Hostel.objects.first()
+    else:
+        hostel = None
 
     # If Chief Warden or Admin: can see all pending or filter by hostel
-    if user.is_chief_warden or user.is_admin_user:
+    if is_oversight:
         base_approvals = WardenApproval.objects.all()
-        if selected_hostel_code:
+        if hostel:
             base_approvals = base_approvals.filter(hostel=hostel)
     else:
         base_approvals = WardenApproval.objects.filter(hostel=hostel)

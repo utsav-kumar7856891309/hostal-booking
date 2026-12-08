@@ -7,6 +7,7 @@ from django.db.models import Q
 
 from exchanges.models import PolicyRule, ExchangeRequest, ExchangeProposal, ProposalParticipant
 from approvals.models import WardenApproval
+from hostels.models import Warden
 from students.models import Student
 from notifications.models import Notification
 from audit.models import AuditEntry
@@ -57,12 +58,34 @@ def validate_student_eligibility(student, policy=None):
 
     return True, "Eligible"
 
-def does_student_accept_bed(request_obj, target_student):
+def expire_proposal_if_needed(proposal):
     """
-    Determines if target_student's current bed satisfies request_obj's criteria.
+    If proposal has passed its expiry deadline while still pending, mark it EXPIRED
+    and release any MATCHED exchange requests back to ACTIVE.
+    Returns True if the proposal is expired, False otherwise.
     """
+    if not proposal.is_expired:
+        return False
+
+    with transaction.atomic():
+        proposal.status = 'EXPIRED'
+        proposal.save(update_fields=['status'])
+        for p in proposal.participants.select_related('student').all():
+            ExchangeRequest.objects.filter(student=p.student, status='MATCHED').update(status='ACTIVE')
+
+    return True
+
+
+def does_student_accept_bed(request_obj, target_student, policy=None):
+    """
+    Determines if target_student's current bed satisfies request_obj's criteria
+    and university policy constraints.
+    """
+    if policy is None:
+        policy = PolicyRule.get_current()
+
     target_bed = target_student.current_bed
-    if not target_bed:
+    if not target_bed or not request_obj.student.current_room or not request_obj.student.current_hostel:
         return False
 
     target_room = target_bed.room
@@ -72,30 +95,43 @@ def does_student_accept_bed(request_obj, target_student):
     if request_obj.student.gender != target_student.gender:
         return False
 
-    # 2. Specific bed target
+    # 2. Don't swap with own bed or self
+    if request_obj.current_bed_id == target_bed.id or request_obj.student_id == target_student.id:
+        return False
+
+    # 3. University policy restrictions
+    if not policy.allow_cross_hostel and request_obj.student.current_hostel_id != target_hostel.id:
+        return False
+
+    if not policy.allow_cross_category and request_obj.student.current_room.category_id != target_room.category_id:
+        return False
+
+    if not policy.allow_cross_academic_year and request_obj.student.academic_year != target_student.academic_year:
+        return False
+
+    if not policy.allow_cross_course and request_obj.student.course != target_student.course:
+        return False
+
+    # 4. Specific bed target
     if request_obj.specific_target_bed:
         return request_obj.specific_target_bed_id == target_bed.id
 
-    # 3. Specific student target
+    # 5. Specific student target
     if request_obj.specific_target_student:
         return request_obj.specific_target_student_id == target_student.id
 
-    # 4. Preferred Hostels
+    # 6. Preferred Hostels
     preferred_hostel_ids = list(request_obj.preferred_hostels.values_list('id', flat=True))
     if preferred_hostel_ids and target_hostel.id not in preferred_hostel_ids:
         return False
 
-    # 5. Preferred Categories
+    # 7. Preferred Categories
     preferred_cat_ids = list(request_obj.preferred_categories.values_list('id', flat=True))
     if preferred_cat_ids and target_room.category_id not in preferred_cat_ids:
         return False
 
-    # 6. Preferred floor
+    # 8. Preferred floor
     if request_obj.preferred_floor and target_room.floor != request_obj.preferred_floor:
-        return False
-
-    # 7. Don't swap with own bed
-    if request_obj.current_bed_id == target_bed.id:
         return False
 
     return True
@@ -139,7 +175,7 @@ class ExchangeMatchingEngine:
                 if u_id == v_id:
                     continue
                 v_stu = students_by_id[v_id]
-                if does_student_accept_bed(u_req, v_stu):
+                if does_student_accept_bed(u_req, v_stu, policy=self.policy):
                     G.add_edge(u_id, v_id)
 
         return G, students_by_id, requests_by_student_id
@@ -247,6 +283,9 @@ def create_direct_proposal(student_a, student_b, remarks=""):
     """
     policy = PolicyRule.get_current()
 
+    if student_a.id == student_b.id:
+        return None, "You cannot propose a room exchange with yourself."
+
     # 1. Validate both students
     ok_a, msg_a = validate_student_eligibility(student_a, policy)
     if not ok_a:
@@ -267,6 +306,13 @@ def create_direct_proposal(student_a, student_b, remarks=""):
     # 4. Cross category policy check
     if student_a.current_room.category_id != student_b.current_room.category_id and not policy.allow_cross_category:
         return None, "Exchange between different room categories is disabled by current policy."
+
+    # 5. Cross academic year & course policy checks
+    if student_a.academic_year != student_b.academic_year and not policy.allow_cross_academic_year:
+        return None, "Exchange between different academic years is disabled by current policy."
+
+    if student_a.course != student_b.course and not policy.allow_cross_course:
+        return None, "Exchange between different courses is disabled by current policy."
 
     # 5. Check if either student has an active pending proposal
     has_active_a = ProposalParticipant.objects.filter(
@@ -314,6 +360,12 @@ def create_direct_proposal(student_a, student_b, remarks=""):
             status='PENDING',
         )
 
+        # Hold any open ACTIVE exchange requests for both students while this proposal is pending
+        ExchangeRequest.objects.filter(
+            student__in=[student_a, student_b],
+            status='ACTIVE'
+        ).update(status='MATCHED')
+
         # Notify student B
         Notification.objects.create(
             recipient=student_b.user,
@@ -334,6 +386,125 @@ def create_direct_proposal(student_a, student_b, remarks=""):
 
     return proposal, "Proposal created successfully."
 
+
+def respond_to_exchange_request(exchange_request, responding_student, remarks=""):
+    """
+    Directly responds to an ACTIVE open ExchangeRequest from another student,
+    marking the ExchangeRequest MATCHED and creating an ExchangeProposal linked to it.
+    """
+    policy = PolicyRule.get_current()
+
+    if exchange_request.status != 'ACTIVE':
+        return None, f"Exchange request #{exchange_request.id} is no longer active ({exchange_request.get_status_display()})."
+
+    requester = exchange_request.student
+    if requester.id == responding_student.id:
+        return None, "You cannot respond to your own exchange request."
+
+    ok_req, msg_req = validate_student_eligibility(requester, policy)
+    if not ok_req:
+        return None, f"{requester.full_name}: {msg_req}"
+
+    ok_resp, msg_resp = validate_student_eligibility(responding_student, policy)
+    if not ok_resp:
+        return None, f"{responding_student.full_name}: {msg_resp}"
+
+    if not does_student_accept_bed(exchange_request, responding_student, policy=policy):
+        return None, (
+            f"Your current bed ({responding_student.current_bed.full_code}, "
+            f"{responding_student.current_room.category.name}) does not match "
+            f"{requester.full_name}'s requested criteria or university policy."
+        )
+
+    expiry_time = timezone.now() + timedelta(hours=policy.proposal_expiry_hours)
+    code = f"REQ-{exchange_request.id}-{timezone.now().strftime('%Y%m%d%H%M%S')}"
+
+    auto_both_accepted = (
+        exchange_request.specific_target_student_id == responding_student.id
+        or exchange_request.specific_target_bed_id == responding_student.current_bed_id
+    )
+
+    with transaction.atomic():
+        proposal = ExchangeProposal.objects.create(
+            proposal_code=code,
+            cycle_length=2,
+            status='PENDING_WARDEN_APPROVAL' if auto_both_accepted else 'PROPOSED',
+            expires_at=expiry_time,
+        )
+
+        # Responding student accepts right away
+        ProposalParticipant.objects.create(
+            proposal=proposal,
+            student=responding_student,
+            from_bed=responding_student.current_bed,
+            to_bed=requester.current_bed,
+            status='ACCEPTED',
+            accepted_at=timezone.now(),
+            remarks=remarks or f"Responded to open request #{exchange_request.id}"
+        )
+
+        # Requester confirms unless they specifically targeted this student/bed
+        ProposalParticipant.objects.create(
+            proposal=proposal,
+            student=requester,
+            from_bed=requester.current_bed,
+            to_bed=responding_student.current_bed,
+            status='ACCEPTED' if auto_both_accepted else 'PENDING',
+            accepted_at=timezone.now() if auto_both_accepted else None,
+        )
+
+        # Mark the open request (and any ACTIVE request of responder) as MATCHED
+        exchange_request.status = 'MATCHED'
+        exchange_request.save(update_fields=['status'])
+        ExchangeRequest.objects.filter(
+            student=responding_student,
+            status='ACTIVE'
+        ).update(status='MATCHED')
+
+        if auto_both_accepted:
+            involved_hostel_ids = {
+                requester.current_bed.room.hostel_id,
+                responding_student.current_bed.room.hostel_id,
+            }
+            for h_id in involved_hostel_ids:
+                WardenApproval.objects.get_or_create(
+                    proposal=proposal,
+                    hostel_id=h_id,
+                    defaults={'status': 'PENDING'}
+                )
+            for w in Warden.objects.filter(hostel_id__in=involved_hostel_ids).select_related('user'):
+                Notification.objects.create(
+                    recipient=w.user,
+                    title="New Room Exchange Approval Required",
+                    message=f"Proposal {proposal.proposal_code} matched and accepted by both students. Warden authorization required.",
+                    notification_type='PROPOSAL_ACCEPTED',
+                    link=f"/approvals/detail/{proposal.id}/"
+                )
+        else:
+            Notification.objects.create(
+                recipient=requester.user,
+                title="Match Found for Your Exchange Request!",
+                message=(
+                    f"{responding_student.full_name} ({responding_student.current_bed.full_code}) accepted your open request #{exchange_request.id}. "
+                    f"Please confirm to forward it for warden approval."
+                ),
+                notification_type='PROPOSAL_NEW',
+                link=f"/exchanges/proposals/{proposal.id}/"
+            )
+
+        AuditEntry.objects.create(
+            actor=responding_student.user,
+            action='EXCHANGE_REQUEST_MATCHED',
+            entity_type='ExchangeProposal',
+            entity_id=str(proposal.id),
+            description=(
+                f"Proposal {proposal.proposal_code} created by {responding_student.student_id} "
+                f"responding to Request #{exchange_request.id} from {requester.student_id}."
+            )
+        )
+
+    return proposal, "Matched open exchange request successfully."
+
 def student_accept_proposal(proposal, student, remarks=""):
     """
     Student accepts their participation in the proposal.
@@ -344,9 +515,7 @@ def student_accept_proposal(proposal, student, remarks=""):
     if proposal.status != 'PROPOSED':
         return False, "This proposal is not currently awaiting student acceptances."
 
-    if proposal.is_expired:
-        proposal.status = 'EXPIRED'
-        proposal.save()
+    if expire_proposal_if_needed(proposal):
         return False, "This proposal has expired."
 
     participant = proposal.participants.filter(student=student).first()
@@ -380,17 +549,15 @@ def student_accept_proposal(proposal, student, remarks=""):
                     defaults={'status': 'PENDING'}
                 )
 
-            # Notify wardens of involved hostels
-            for p in proposal.participants.all():
-                wardens = p.from_bed.room.hostel.wardens.all()
-                for w in wardens:
-                    Notification.objects.create(
-                        recipient=w.user,
-                        title="New Room Exchange Approval Required",
-                        message=f"Proposal {proposal.proposal_code} accepted by all students. Warden authorization required.",
-                        notification_type='PROPOSAL_ACCEPTED',
-                        link=f"/approvals/detail/{proposal.id}/"
-                    )
+            # Notify wardens of distinct involved hostels (avoid duplicates for same-hostel swaps)
+            for w in Warden.objects.filter(hostel_id__in=involved_hostel_ids).select_related('user'):
+                Notification.objects.create(
+                    recipient=w.user,
+                    title="New Room Exchange Approval Required",
+                    message=f"Proposal {proposal.proposal_code} accepted by all students. Warden authorization required.",
+                    notification_type='PROPOSAL_ACCEPTED',
+                    link=f"/approvals/detail/{proposal.id}/"
+                )
 
             # Notify students
             for p in proposal.participants.all():
@@ -420,6 +587,9 @@ def student_decline_proposal(proposal, student, reason=""):
     """
     if proposal.status not in ['PROPOSED', 'ACCEPTED_BY_ALL']:
         return False, "This proposal cannot be declined at its current stage."
+
+    if expire_proposal_if_needed(proposal):
+        return False, "This proposal has expired."
 
     participant = proposal.participants.filter(student=student).first()
     if not participant:

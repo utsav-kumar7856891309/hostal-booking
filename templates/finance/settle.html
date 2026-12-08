@@ -69,7 +69,7 @@
             {% endif %}
           </div>
 
-          {% if not my_fin.is_settled %}
+          {% if not my_fin.is_settled and proposal.status == 'PAYMENT_PENDING' or not my_fin.is_settled and proposal.status == 'APPROVED_BY_WARDENS' %}
             <form method="post" action="{% url 'financial_settle' proposal.id %}">
               {% csrf_token %}
               <input type="hidden" name="simulate_payment" value="1">
@@ -81,25 +81,84 @@
               <div class="alert alert-light border small text-muted mb-4">
                 <i class="bi bi-shield-lock-fill text-primary me-1"></i>
                 <b>Notice:</b> This transaction will be processed using the simulated local test payment module. No actual funds will be transferred.
+                {% if not participant %}
+                  <span class="ms-1">Settling on behalf of <b>{{ my_fin.student.full_name }}</b>.</span>
+                {% endif %}
               </div>
 
               <div class="d-flex justify-content-between">
                 <a href="{% url 'proposal_detail' proposal.id %}" class="btn btn-outline-secondary">Back to Proposal</a>
                 <button type="submit" class="btn btn-success px-4 py-2 fw-bold">
-                  <i class="bi bi-credit-card me-1"></i> Pay ₹{{ my_fin.net_payable|floatformat:0 }} (Simulated Settlement)
+                  <i class="bi bi-credit-card me-1"></i>
+                  {% if my_fin.net_payable > 0 %}
+                    Pay ₹{{ my_fin.net_payable|floatformat:0 }} (Simulated Settlement)
+                  {% else %}
+                    Confirm ₹0 Settlement (Covered by Advance)
+                  {% endif %}
                 </button>
               </div>
             </form>
-          {% else %}
+          {% elif my_fin.is_settled %}
             <div class="alert alert-success d-flex align-items-center gap-2 mb-4">
               <i class="bi bi-check-circle-fill fs-4"></i>
               <div>
-                <strong>Financial Settlement Verified!</strong> All dues for this room exchange proposal have been paid.
+                <strong>Financial Settlement Verified!</strong> Dues for {{ my_fin.student.full_name }} have been settled.
               </div>
             </div>
             <a href="{% url 'proposal_detail' proposal.id %}" class="btn btn-primary">Return to Proposal &rarr;</a>
+          {% else %}
+            <div class="alert alert-warning d-flex align-items-center gap-2 mb-4">
+              <i class="bi bi-clock-history fs-4"></i>
+              <div>
+                <strong>Settlement Unavailable:</strong> Proposal status is currently <b>{{ proposal.get_status_display }}</b>.
+              </div>
+            </div>
+            <a href="{% url 'proposal_detail' proposal.id %}" class="btn btn-outline-secondary">Return to Proposal &rarr;</a>
           {% endif %}
 
+        {% endif %}
+
+        {% if all_participants_fin %}
+          <hr class="my-4">
+          <h6 class="fw-bold text-navy mb-2">All Cycle Participants Settlement Status</h6>
+          <div class="table-responsive">
+            <table class="table table-sm table-bordered align-middle mb-0 small">
+              <thead class="table-light">
+                <tr>
+                  <th>Student</th>
+                  <th>Move</th>
+                  <th>Net Payable</th>
+                  <th>Status</th>
+                  {% if not participant %}
+                    <th class="text-end">Select</th>
+                  {% endif %}
+                </tr>
+              </thead>
+              <tbody>
+                {% for item in all_participants_fin %}
+                  <tr>
+                    <td class="fw-semibold">{{ item.p.student.full_name }}</td>
+                    <td>{{ item.p.from_bed.full_code }} &rarr; {{ item.p.to_bed.full_code }}</td>
+                    <td class="fw-bold">₹{{ item.fin.net_payable|floatformat:0 }}</td>
+                    <td>
+                      {% if item.fin.is_settled %}
+                        <span class="badge bg-success">Settled</span>
+                      {% else %}
+                        <span class="badge bg-warning text-dark">Pending</span>
+                      {% endif %}
+                    </td>
+                    {% if not participant %}
+                      <td class="text-end">
+                        <a href="?participant_id={{ item.p.id }}" class="btn btn-outline-primary btn-sm py-0 px-2">
+                          {% if my_fin and my_fin.participant.id == item.p.id %}Selected{% else %}Inspect{% endif %}
+                        </a>
+                      </td>
+                    {% endif %}
+                  </tr>
+                {% endfor %}
+              </tbody>
+            </table>
+          </div>
         {% endif %}
 
       </div>

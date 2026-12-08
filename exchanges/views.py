@@ -10,7 +10,9 @@ from rooms.models import RoomCategory
 from exchanges.models import ExchangeProposal, ProposalParticipant, ExchangeRequest, PolicyRule
 from exchanges.services import (
     student_accept_proposal, student_decline_proposal,
-    ExchangeMatchingEngine, validate_student_eligibility
+    ExchangeMatchingEngine, validate_student_eligibility,
+    expire_proposal_if_needed, respond_to_exchange_request,
+    does_student_accept_bed
 )
 from exchanges.execution import execute_exchange_atomic, AtomicExchangeExecutionError
 from finance.services import calculate_participant_financials, check_proposal_financial_readiness
@@ -18,6 +20,7 @@ from finance.services import calculate_participant_financials, check_proposal_fi
 @login_required
 def proposal_detail(request, proposal_id):
     proposal = get_object_or_404(ExchangeProposal, id=proposal_id)
+    expire_proposal_if_needed(proposal)
     user = request.user
     student = getattr(user, 'student_profile', None)
 
@@ -69,6 +72,8 @@ def proposal_detail(request, proposal_id):
 @login_required
 def accept_proposal(request, proposal_id):
     proposal = get_object_or_404(ExchangeProposal, id=proposal_id)
+    if request.method != 'POST':
+        return redirect('proposal_detail', proposal_id=proposal.id)
     student = getattr(request.user, 'student_profile', None)
     if not student:
         messages.error(request, "Only students can accept proposals.")
@@ -86,6 +91,8 @@ def accept_proposal(request, proposal_id):
 @login_required
 def decline_proposal(request, proposal_id):
     proposal = get_object_or_404(ExchangeProposal, id=proposal_id)
+    if request.method != 'POST':
+        return redirect('proposal_detail', proposal_id=proposal.id)
     student = getattr(request.user, 'student_profile', None)
     if not student:
         messages.error(request, "Only students can decline proposals.")
@@ -103,9 +110,15 @@ def decline_proposal(request, proposal_id):
 @login_required
 def execute_proposal_now(request, proposal_id):
     proposal = get_object_or_404(ExchangeProposal, id=proposal_id)
+    if request.method != 'POST':
+        return redirect('proposal_detail', proposal_id=proposal.id)
     user = request.user
     if not (user.is_admin_user or user.is_chief_warden or user.is_warden):
         messages.error(request, "Permission denied.")
+        return redirect('proposal_detail', proposal_id=proposal.id)
+
+    if not check_proposal_financial_readiness(proposal):
+        messages.error(request, "Cannot execute exchange: one or more participants have not completed financial settlement.")
         return redirect('proposal_detail', proposal_id=proposal.id)
 
     try:
@@ -164,8 +177,12 @@ def available_exchange_requests(request):
     user = request.user
     student = getattr(user, 'student_profile', None)
 
-    # Base queryset: only ACTIVE exchange requests
-    requests_qs = ExchangeRequest.objects.filter(status='ACTIVE').select_related(
+    # Base queryset: ACTIVE open requests, plus the current student's own MATCHED requests so they remain visible
+    base_filter = Q(status='ACTIVE')
+    if student:
+        base_filter = base_filter | Q(student=student, status='MATCHED')
+
+    requests_qs = ExchangeRequest.objects.filter(base_filter).select_related(
         'student', 'student__user', 'current_bed', 'current_bed__room',
         'current_bed__room__hostel', 'current_bed__room__category'
     ).prefetch_related('preferred_hostels', 'preferred_categories').order_by('-created_at')
@@ -200,10 +217,13 @@ def available_exchange_requests(request):
     if match_my_bed and student and student.current_bed and student.current_room:
         my_hostel = student.current_hostel
         my_category = student.current_room.category
+        my_floor = student.current_room.floor
         requests_qs = requests_qs.filter(
             Q(preferred_hostels=my_hostel) | Q(preferred_hostels__isnull=True)
         ).filter(
             Q(preferred_categories=my_category) | Q(preferred_categories__isnull=True)
+        ).filter(
+            Q(preferred_floor=my_floor) | Q(preferred_floor__isnull=True)
         ).distinct()
 
     # Hostels & Categories for dropdown filters
@@ -213,6 +233,42 @@ def available_exchange_requests(request):
     categories = RoomCategory.objects.all()
 
     total_count = requests_qs.count()
+
+    policy = PolicyRule.get_current()
+    is_student_eligible = False
+    eligibility_msg = ""
+    matching_req_ids = set()
+    pending_my_acceptance = []
+    active_proposal = None
+
+    if student:
+        student_participations = list(
+            ProposalParticipant.objects.filter(student=student)
+            .select_related('proposal', 'from_bed', 'to_bed', 'to_bed__room', 'to_bed__room__hostel', 'to_bed__room__category')
+            .prefetch_related('proposal__participants', 'proposal__participants__student')
+            .order_by('-proposal__created_at')
+        )
+        pending_my_acceptance = [
+            p for p in student_participations
+            if p.status == 'PENDING' and p.proposal.status == 'PROPOSED' and not p.proposal.is_expired
+        ]
+        active_part = next(
+            (
+                p for p in student_participations
+                if p.proposal.status in ['PROPOSED', 'ACCEPTED_BY_ALL', 'PENDING_WARDEN_APPROVAL', 'APPROVED_BY_WARDENS', 'PAYMENT_PENDING']
+                and not p.proposal.is_expired
+            ),
+            None
+        )
+        if active_part:
+            active_proposal = active_part.proposal
+
+        if student.current_bed and student.current_room:
+            is_student_eligible, eligibility_msg = validate_student_eligibility(student, policy)
+            if is_student_eligible:
+                for req in requests_qs:
+                    if req.status == 'ACTIVE' and req.student_id != student.id and does_student_accept_bed(req, student, policy=policy):
+                        matching_req_ids.add(req.id)
 
     context = {
         'student': student,
@@ -224,5 +280,34 @@ def available_exchange_requests(request):
         'search_q': search_q,
         'match_my_bed': match_my_bed,
         'total_count': total_count,
+        'is_student_eligible': is_student_eligible,
+        'eligibility_msg': eligibility_msg,
+        'matching_req_ids': matching_req_ids,
+        'pending_my_acceptance': pending_my_acceptance,
+        'active_proposal': active_proposal,
     }
     return render(request, 'exchanges/available_requests.html', context)
+
+
+@login_required
+def accept_exchange_request(request, request_id):
+    req_obj = get_object_or_404(ExchangeRequest, id=request_id)
+    if request.method != 'POST':
+        return redirect('available_exchange_requests')
+
+    student = getattr(request.user, 'student_profile', None)
+    if not student:
+        messages.error(request, "Only students can accept an open exchange request.")
+        return redirect('available_exchange_requests')
+
+    remarks = request.POST.get('remarks', '')
+    proposal, msg = respond_to_exchange_request(req_obj, student, remarks=remarks)
+    if proposal:
+        if proposal.status == 'PENDING_WARDEN_APPROVAL':
+            messages.success(request, f"Matched Request #{req_obj.id}! Proposal {proposal.proposal_code} has been sent for warden approval.")
+        else:
+            messages.success(request, f"Matched Request #{req_obj.id}! Proposal {proposal.proposal_code} created and awaiting {req_obj.student.full_name}'s final confirmation.")
+        return redirect('proposal_detail', proposal_id=proposal.id)
+
+    messages.error(request, msg)
+    return redirect('available_exchange_requests')

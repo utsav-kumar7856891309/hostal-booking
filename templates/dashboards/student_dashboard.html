@@ -83,6 +83,20 @@
                 Floor {{ student.current_room.floor }} &bull; {{ student.current_room.category.name }} &bull;
                 Fee: <b class="text-success">{{ student.get_fee_status_display }}</b>
               </div>
+              {% if active_requests or active_proposals %}
+                <div class="d-flex flex-wrap gap-2 mt-2">
+                  {% for req in active_requests %}
+                    <span class="badge bg-info text-dark">
+                      <i class="bi bi-compass me-1"></i> Open Request #{{ req.id }}: {{ req.get_status_display }}
+                    </span>
+                  {% endfor %}
+                  {% for ap in active_proposals %}
+                    <a href="{% url 'proposal_detail' ap.proposal.id %}" class="badge text-decoration-none {% if ap.status == 'PENDING' and ap.proposal.status == 'PROPOSED' %}bg-warning text-dark{% else %}bg-primary{% endif %}">
+                      <i class="bi bi-arrow-repeat me-1"></i> {{ ap.proposal.proposal_code }}: {{ ap.proposal.get_status_display }}
+                    </a>
+                  {% endfor %}
+                </div>
+              {% endif %}
             </div>
           </div>
           <div class="d-flex gap-2">
@@ -153,11 +167,58 @@
     </div>
   </div>
 
+  <!-- Incoming Proposals Requiring Your Acceptance -->
+  {% if pending_my_acceptance %}
+    <div class="card border-warning shadow-sm mb-4" style="border-width: 2px; background: #fffbeb;">
+      <div class="card-body p-3">
+        <div class="d-flex align-items-center gap-2 mb-2">
+          <i class="bi bi-bell-fill text-warning fs-5"></i>
+          <h5 class="fw-bold text-dark mb-0">Incoming Room Exchange Proposal{{ pending_my_acceptance|length|pluralize }} Waiting for Your Acceptance</h5>
+        </div>
+        {% for part in pending_my_acceptance %}
+          <div class="d-flex flex-wrap align-items-center justify-content-between gap-3 p-3 bg-white rounded border {% if not forloop.last %}mb-2{% endif %}">
+            <div>
+              <div class="fw-bold text-primary">{{ part.proposal.proposal_code }} ({{ part.proposal.cycle_length }}-Party Cycle)</div>
+              <div class="small text-dark">
+                Your Move: <span class="text-danger fw-semibold">{{ part.from_bed.full_code }}</span> &rarr;
+                <span class="text-success fw-bold">{{ part.to_bed.full_code }}</span>
+                ({{ part.to_bed.room.hostel.name }} &bull; {{ part.to_bed.room.category.name }})
+              </div>
+              <div class="small text-muted">
+                Participants:
+                {% for other in part.proposal.participants.all %}
+                  {{ other.student.full_name }} ({{ other.get_status_display }}){% if not forloop.last %} &bull; {% endif %}
+                {% endfor %}
+              </div>
+            </div>
+            <div class="d-flex flex-wrap gap-2">
+              <form method="post" action="{% url 'accept_proposal' part.proposal.id %}">
+                {% csrf_token %}
+                <button type="submit" class="btn btn-success btn-sm fw-bold px-3">
+                  <i class="bi bi-check-lg me-1"></i> Accept Swap
+                </button>
+              </form>
+              <form method="post" action="{% url 'decline_proposal' part.proposal.id %}">
+                {% csrf_token %}
+                <button type="submit" class="btn btn-outline-danger btn-sm px-3">
+                  <i class="bi bi-x-lg me-1"></i> Decline
+                </button>
+              </form>
+              <a href="{% url 'proposal_detail' part.proposal.id %}" class="btn btn-outline-primary btn-sm">
+                View Details
+              </a>
+            </div>
+          </div>
+        {% endfor %}
+      </div>
+    </div>
+  {% endif %}
+
   <!-- Active Proposals Section -->
   <div class="card card-custom mb-4 shadow-sm border-0">
     <div class="card-header-custom">
-      <h5 class="card-title-custom"><i class="bi bi-arrow-repeat text-primary"></i> Exchange Proposals (Action Required)</h5>
-      <span class="badge bg-primary">{{ participations.count }} Involved</span>
+      <h5 class="card-title-custom"><i class="bi bi-arrow-repeat text-primary"></i> Exchange Proposals (Action &amp; Status)</h5>
+      <span class="badge bg-primary">{{ participations|length }} Involved</span>
     </div>
     <div class="card-body p-0">
       {% if participations %}
@@ -182,7 +243,7 @@
                     <br><small class="text-muted">{{ part.proposal.created_at|date:"M d, H:i" }}</small>
                   </td>
                   <td>
-                    <span class="badge bg-secondary">{{ part.proposal.get_cycle_type_display }}</span>
+                    <span class="badge bg-secondary">{{ part.proposal.cycle_length }}-Party Cycle</span>
                   </td>
                   <td>
                     <div class="small">
@@ -204,12 +265,30 @@
                     <span class="badge bg-info text-dark">{{ part.proposal.get_status_display }}</span>
                   </td>
                   <td>
-                    <small class="text-muted">{{ part.proposal.expires_at|timeuntil }} left</small>
+                    {% if part.proposal.status == 'COMPLETED' %}
+                      <small class="text-success fw-semibold">Completed</small>
+                    {% elif part.proposal.status == 'REJECTED' or part.proposal.status == 'EXPIRED' or part.proposal.status == 'CANCELLED' %}
+                      <small class="text-muted">{{ part.proposal.get_status_display }}</small>
+                    {% elif part.proposal.is_expired %}
+                      <small class="text-danger">Expired</small>
+                    {% else %}
+                      <small class="text-muted">{{ part.proposal.expires_at|timeuntil }} left</small>
+                    {% endif %}
                   </td>
                   <td class="text-end">
-                    <a href="{% url 'proposal_detail' part.proposal.id %}" class="btn btn-sm btn-primary-custom">
-                      View Details &rarr;
-                    </a>
+                    <div class="d-inline-flex gap-1">
+                      {% if part.status == 'PENDING' and part.proposal.status == 'PROPOSED' and not part.proposal.is_expired %}
+                        <form method="post" action="{% url 'accept_proposal' part.proposal.id %}" class="d-inline">
+                          {% csrf_token %}
+                          <button type="submit" class="btn btn-sm btn-success">Accept</button>
+                        </form>
+                      {% elif part.proposal.status == 'PAYMENT_PENDING' or part.proposal.status == 'APPROVED_BY_WARDENS' %}
+                        <a href="{% url 'financial_settle' part.proposal.id %}" class="btn btn-sm btn-success">Pay &amp; Settle</a>
+                      {% endif %}
+                      <a href="{% url 'proposal_detail' part.proposal.id %}" class="btn btn-sm btn-primary-custom">
+                        View Details &rarr;
+                      </a>
+                    </div>
                   </td>
                 </tr>
               {% endfor %}
@@ -252,11 +331,11 @@
           </div>
         </div>
         <div class="card-body p-0">
-          {% if active_requests %}
+          {% if all_requests %}
             <ul class="list-group list-group-flush">
-              {% for req in active_requests %}
+              {% for req in all_requests %}
                 <li class="list-group-item p-3">
-                  <div class="d-flex justify-content-between align-items-start">
+                  <div class="d-flex justify-content-between align-items-start flex-wrap gap-2">
                     <div>
                       <span class="badge bg-primary mb-1">Request #{{ req.id }}</span>
                       <div class="fw-semibold">From Bed: {{ req.current_bed.full_code }}</div>
@@ -268,13 +347,25 @@
                       </div>
                       {% if req.reason %}<div class="small text-secondary mt-1">"{{ req.reason }}"</div>{% endif %}
                     </div>
-                    <span class="badge bg-info text-dark">{{ req.get_status_display }}</span>
+                    <div class="d-flex align-items-center gap-2">
+                      <span class="badge {% if req.status == 'ACTIVE' %}bg-success{% elif req.status == 'MATCHED' %}bg-primary{% elif req.status == 'COMPLETED' %}bg-info text-dark{% else %}bg-secondary{% endif %}">
+                        {{ req.get_status_display }}
+                      </span>
+                      {% if req.status == 'ACTIVE' %}
+                        <form method="post" action="{% url 'cancel_exchange_request' req.id %}" class="d-inline">
+                          {% csrf_token %}
+                          <button type="submit" class="btn btn-outline-danger btn-sm py-0 px-2">Cancel</button>
+                        </form>
+                      {% elif req.status == 'MATCHED' and matched_proposal %}
+                        <a href="{% url 'proposal_detail' matched_proposal.id %}" class="btn btn-outline-primary btn-sm py-0 px-2">View Proposal</a>
+                      {% endif %}
+                    </div>
                   </div>
                 </li>
               {% endfor %}
             </ul>
           {% else %}
-            <div class="p-3 text-center text-muted small">No active open exchange requests.</div>
+            <div class="p-3 text-center text-muted small">No exchange requests submitted yet.</div>
           {% endif %}
         </div>
       </div>

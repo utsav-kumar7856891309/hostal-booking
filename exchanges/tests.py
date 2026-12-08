@@ -414,3 +414,208 @@ class HostelXTransactionTests(TransactionTestCase, HostelXBaseSetup):
 
         # Audit log exists
         self.assertTrue(AuditEntry.objects.filter(entity_type='ExchangeProposal', entity_id=str(prop.id)).exists())
+
+
+class WorkflowFixesTests(TestCase, HostelXBaseSetup):
+    def setUp(self):
+        self.setup_base_data()
+        self.client = Client()
+
+    def test_self_swap_blocked(self):
+        s1 = self.create_student_with_bed('self_s1', 'Self Stu', 'Male', self.h_boys_a, self.cat_single, '171', 'B1')
+        prop, msg = create_direct_proposal(s1, s1)
+        self.assertIsNone(prop)
+        self.assertIn("yourself", msg.lower())
+
+    def test_matching_engine_respects_policy_flags(self):
+        s_a = self.create_student_with_bed('pol_a', 'Pol A', 'Male', self.h_boys_a, self.cat_single, '172', 'B1', course='B.Tech CS', year='1st Year')
+        s_b = self.create_student_with_bed('pol_b', 'Pol B', 'Male', self.h_boys_b, self.cat_double, '173', 'B1', course='B.Tech Mech', year='3rd Year')
+
+        r_a = ExchangeRequest.objects.create(student=s_a, current_bed=s_a.current_bed, status='ACTIVE')
+        r_b = ExchangeRequest.objects.create(student=s_b, current_bed=s_b.current_bed, status='ACTIVE')
+
+        self.policy.allow_cross_hostel = False
+        self.policy.save()
+        engine = ExchangeMatchingEngine(policy=self.policy)
+        G, _, _ = engine.build_graph(active_requests=[r_a, r_b])
+        self.assertEqual(len(engine.find_cycles(G)), 0)
+
+        self.policy.allow_cross_hostel = True
+        self.policy.allow_cross_category = False
+        self.policy.save()
+        G, _, _ = ExchangeMatchingEngine(policy=self.policy).build_graph(active_requests=[r_a, r_b])
+        self.assertEqual(len(engine.find_cycles(G)), 0)
+
+        self.policy.allow_cross_category = True
+        self.policy.allow_cross_academic_year = False
+        self.policy.save()
+        G, _, _ = ExchangeMatchingEngine(policy=self.policy).build_graph(active_requests=[r_a, r_b])
+        self.assertEqual(len(engine.find_cycles(G)), 0)
+
+    def test_zero_net_payable_requires_settlement_and_executes(self):
+        s1 = self.create_student_with_bed('adv_s1', 'Adv Stu 1', 'Male', self.h_boys_a, self.cat_single, '181', 'B1')
+        s2 = self.create_student_with_bed('adv_s2', 'Adv Stu 2', 'Male', self.h_boys_a, self.cat_single, '182', 'B1')
+
+        # Give both students ₹500 advance balance (>= ₹200 processing fee -> net_payable == ₹0)
+        StudentAccount.objects.filter(student__in=[s1, s2]).update(balance=Decimal('500.00'))
+
+        prop, _ = create_direct_proposal(s1, s2)
+        student_accept_proposal(prop, s2)
+        warden_approve_proposal(prop, self.warden_a, self.h_boys_a)
+        prop.refresh_from_db()
+        self.assertEqual(prop.status, 'PAYMENT_PENDING')
+
+        p1 = prop.participants.get(student=s1)
+        fin1 = calculate_participant_financials(p1)
+        self.assertEqual(fin1['net_payable'], Decimal('0.00'))
+        self.assertFalse(fin1['is_settled'])
+
+        # Student 1 settles via HTTP POST -> deducts ₹200 advance, still waiting on Student 2
+        self.client.force_login(s1.user)
+        res1 = self.client.post(f'/finance/settle/{prop.id}/', {'simulate_payment': '1'})
+        self.assertEqual(res1.status_code, 302)
+        prop.refresh_from_db()
+        self.assertEqual(prop.status, 'PAYMENT_PENDING')
+        self.assertEqual(StudentAccount.objects.get(student=s1).balance, Decimal('300.00'))
+
+        # Admin settles on behalf of Student 2 via HTTP POST -> auto-executes exchange!
+        self.client.force_login(self.admin_user)
+        res_get = self.client.get(f'/finance/settle/{prop.id}/')
+        self.assertEqual(res_get.status_code, 200)
+        p2 = prop.participants.get(student=s2)
+        res2 = self.client.post(f'/finance/settle/{prop.id}/', {'simulate_payment': '1', 'participant_id': p2.id})
+        self.assertEqual(res2.status_code, 302)
+
+        prop.refresh_from_db()
+        self.assertEqual(prop.status, 'COMPLETED')
+        self.assertEqual(StudentAccount.objects.get(student=s2).balance, Decimal('300.00'))
+        s1.refresh_from_db()
+        s2.refresh_from_db()
+        self.assertEqual(s1.current_bed.room.room_number, '182')
+        self.assertEqual(s2.current_bed.room.room_number, '181')
+
+    def test_warden_cannot_approve_other_hostel_and_execute_requires_settlement(self):
+        s_ha = self.create_student_with_bed('sec_a', 'Sec A', 'Male', self.h_boys_a, self.cat_single, '191', 'B1')
+        s_hb = self.create_student_with_bed('sec_b', 'Sec B', 'Male', self.h_boys_b, self.cat_single, '191', 'B1')
+
+        prop, _ = create_direct_proposal(s_ha, s_hb)
+        student_accept_proposal(prop, s_hb)
+
+        # Warden A tries to POST hostel_id=h_boys_b -> must ONLY approve h_boys_a, never h_boys_b
+        self.client.force_login(self.warden_user_a)
+        self.client.post(f'/approvals/detail/{prop.id}/', {
+            'action': 'approve',
+            'hostel_id': self.h_boys_b.id,
+        })
+        self.assertEqual(WardenApproval.objects.get(proposal=prop, hostel=self.h_boys_a).status, 'APPROVED')
+        self.assertEqual(WardenApproval.objects.get(proposal=prop, hostel=self.h_boys_b).status, 'PENDING')
+
+        # Warden B approves h_boys_b
+        self.client.force_login(self.warden_user_b)
+        self.client.post(f'/approvals/detail/{prop.id}/', {'action': 'approve'})
+        prop.refresh_from_db()
+        self.assertEqual(prop.status, 'PAYMENT_PENDING')
+
+        # Manual execute HTTP POST blocked before settlement
+        self.client.post(f'/exchanges/proposals/{prop.id}/execute/')
+        prop.refresh_from_db()
+        self.assertEqual(prop.status, 'PAYMENT_PENDING')
+
+    def test_expired_proposal_blocks_decisions_and_releases_requests(self):
+        s1 = self.create_student_with_bed('ex_s1', 'Ex Stu 1', 'Male', self.h_boys_a, self.cat_single, '211', 'B1')
+        s2 = self.create_student_with_bed('ex_s2', 'Ex Stu 2', 'Male', self.h_boys_a, self.cat_single, '212', 'B1')
+        req1 = ExchangeRequest.objects.create(student=s1, current_bed=s1.current_bed, status='ACTIVE')
+
+        prop, _ = create_direct_proposal(s1, s2)
+        req1.refresh_from_db()
+        self.assertEqual(req1.status, 'MATCHED')
+
+        prop.expires_at = timezone.now() - timedelta(hours=1)
+        prop.save()
+
+        ok_dec, _ = student_decline_proposal(prop, s2)
+        self.assertFalse(ok_dec)
+        prop.refresh_from_db()
+        self.assertEqual(prop.status, 'EXPIRED')
+        req1.refresh_from_db()
+        self.assertEqual(req1.status, 'ACTIVE')
+
+    def test_student_dashboard_cycle_label_and_cancel_request(self):
+        s1 = self.create_student_with_bed('dash_s1', 'Dash 1', 'Male', self.h_boys_a, self.cat_single, '221', 'B1')
+        s2 = self.create_student_with_bed('dash_s2', 'Dash 2', 'Male', self.h_boys_a, self.cat_single, '222', 'B1')
+
+        self.client.force_login(s1.user)
+        # Create active request
+        res_create = self.client.post('/exchanges/create/', {'reason': 'Need ground floor'})
+        self.assertEqual(res_create.status_code, 302)
+        req = ExchangeRequest.objects.get(student=s1, status='ACTIVE')
+
+        # Duplicate request blocked while ACTIVE exists
+        res_dup = self.client.get('/exchanges/create/')
+        self.assertEqual(res_dup.status_code, 302)
+
+        # Cancel active request
+        res_cancel = self.client.post(f'/exchanges/requests/{req.id}/cancel/')
+        self.assertEqual(res_cancel.status_code, 302)
+        req.refresh_from_db()
+        self.assertEqual(req.status, 'CANCELLED')
+
+        # Dashboard renders cycle length cleanly for proposals
+        create_direct_proposal(s1, s2)
+        res_dash = self.client.get('/dashboard/student/')
+        self.assertEqual(res_dash.status_code, 200)
+        self.assertContains(res_dash, '2-Party Cycle')
+
+    def test_accept_open_request_from_available_pool_and_dashboard_visibility(self):
+        s1 = self.create_student_with_bed('pool_s1', 'Pool One', 'Male', self.h_boys_a, self.cat_single, '231', 'B1')
+        s2 = self.create_student_with_bed('pool_s2', 'Pool Two', 'Male', self.h_boys_a, self.cat_single, '232', 'B1')
+
+        # Student A submits an active open request
+        self.client.force_login(s1.user)
+        self.client.post('/exchanges/create/', {'reason': 'Want room 232'})
+        req = ExchangeRequest.objects.get(student=s1, status='ACTIVE')
+
+        # Student A's dashboard shows active request status
+        res_a_dash = self.client.get('/dashboard/student/')
+        self.assertContains(res_a_dash, f'Open Request #{req.id}')
+
+        # Student B views available pool and accepts Student A's active request directly
+        self.client.force_login(s2.user)
+        res_pool = self.client.get('/exchanges/available/')
+        self.assertEqual(res_pool.status_code, 200)
+        self.assertContains(res_pool, 'Accept &amp; Swap')
+
+        res_accept_req = self.client.post(f'/exchanges/requests/{req.id}/accept/')
+        self.assertEqual(res_accept_req.status_code, 302)
+
+        req.refresh_from_db()
+        self.assertEqual(req.status, 'MATCHED')
+        prop = ExchangeProposal.objects.get(proposal_code__startswith=f'REQ-{req.id}-')
+        self.assertEqual(prop.status, 'PROPOSED')
+        self.assertEqual(prop.participants.get(student=s2).status, 'ACCEPTED')
+        self.assertEqual(prop.participants.get(student=s1).status, 'PENDING')
+
+        # Student A sees incoming acceptance banner on dashboard AND on available pool, then accepts
+        self.client.force_login(s1.user)
+        res_a_pool = self.client.get('/exchanges/available/')
+        self.assertContains(res_a_pool, 'Waiting for Your Acceptance')
+        self.assertContains(res_a_pool, prop.proposal_code)
+        res_a_incoming = self.client.get('/dashboard/student/')
+        self.assertContains(res_a_incoming, 'Waiting for Your Acceptance')
+        self.assertContains(res_a_incoming, prop.proposal_code)
+
+        self.client.post(f'/exchanges/proposals/{prop.id}/accept/')
+        prop.refresh_from_db()
+        self.assertEqual(prop.status, 'PENDING_WARDEN_APPROVAL')
+
+    def test_propose_direct_includes_all_candidates_past_100(self):
+        # Create 105 students whose student_id sorts before 'Z_DEMO'
+        for i in range(105):
+            self.create_student_with_bed(f'bulk_{i:03d}', f'Bulk {i}', 'Male', self.h_boys_a, self.cat_single, f'3{i:02d}', 'B1')
+        s_a = self.create_student_with_bed('z_demo_a', 'Z Demo A', 'Male', self.h_boys_a, self.cat_single, '951', 'B1')
+        s_b = self.create_student_with_bed('z_demo_b', 'Z Demo B', 'Male', self.h_boys_a, self.cat_single, '952', 'B1')
+
+        self.client.force_login(s_a.user)
+        res = self.client.get(f'/exchanges/propose-direct/?target={s_b.id}')
+        self.assertEqual(res.status_code, 200)
+        self.assertContains(res, 'Z Demo B')

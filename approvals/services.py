@@ -5,6 +5,7 @@ from approvals.models import WardenApproval
 from audit.models import AuditEntry
 from notifications.models import Notification
 from exchanges.models import ExchangeRequest
+from exchanges.services import expire_proposal_if_needed
 
 def warden_approve_proposal(proposal, warden, hostel, remarks=""):
     """
@@ -13,6 +14,9 @@ def warden_approve_proposal(proposal, warden, hostel, remarks=""):
     """
     if proposal.status not in ['PENDING_WARDEN_APPROVAL', 'ACCEPTED_BY_ALL']:
         return False, "This proposal is not currently awaiting warden approvals."
+
+    if expire_proposal_if_needed(proposal):
+        return False, "This proposal has expired."
 
     approval_rec = proposal.warden_approvals.filter(hostel=hostel).first()
     if not approval_rec:
@@ -63,6 +67,9 @@ def warden_reject_proposal(proposal, warden, hostel, remarks=""):
     """
     if proposal.status not in ['PENDING_WARDEN_APPROVAL', 'ACCEPTED_BY_ALL']:
         return False, "This proposal is not currently awaiting warden review."
+
+    if expire_proposal_if_needed(proposal):
+        return False, "This proposal has expired."
 
     approval_rec = proposal.warden_approvals.filter(hostel=hostel).first()
     if not approval_rec:

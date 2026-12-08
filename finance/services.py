@@ -68,6 +68,7 @@ def calculate_participant_financials(participant):
     ).exists()
 
     return {
+        'participant': participant,
         'student': student,
         'from_bed': from_bed,
         'to_bed': to_bed,
@@ -80,7 +81,7 @@ def calculate_participant_financials(participant):
         'available_advance': available_advance,
         'advance_used': advance_used,
         'net_payable': net_payable,
-        'is_settled': existing_settlement or (net_payable == Decimal('0.00')),
+        'is_settled': existing_settlement,
     }
 
 def process_simulated_payment(proposal, student, user, test_gateway_ref="SIM"):
@@ -94,6 +95,9 @@ def process_simulated_payment(proposal, student, user, test_gateway_ref="SIM"):
         if p.student_id == student.id:
             fin = calculate_participant_financials(p)
             break
+
+    if proposal.status not in ['APPROVED_BY_WARDENS', 'PAYMENT_PENDING']:
+        return False, "Financial settlement is only permitted after all required warden approvals."
 
     if not fin:
         return False, "Student is not a participant in this proposal."
@@ -130,11 +134,18 @@ def process_simulated_payment(proposal, student, user, test_gateway_ref="SIM"):
         )
 
         # 4. Create Financial Ledger Entry
+        if fin['advance_credit_generated'] > Decimal('0.00'):
+            ledger_type = 'CREDIT'
+            ledger_amount = fin['advance_credit_generated']
+        else:
+            ledger_type = 'DEBIT'
+            ledger_amount = fin['net_payable'] if fin['net_payable'] > Decimal('0.00') else fin['advance_used']
+
         FinancialLedgerEntry.objects.create(
             account=account,
             transaction=txn,
-            entry_type='DEBIT' if fin['net_payable'] > 0 else 'CREDIT',
-            amount=fin['net_payable'] if fin['net_payable'] > 0 else fin['advance_credit_generated'],
+            entry_type=ledger_type,
+            amount=ledger_amount,
             balance_after=account.balance,
             description=f"Exchange settlement for Proposal {proposal.proposal_code} (Simulated)"
         )

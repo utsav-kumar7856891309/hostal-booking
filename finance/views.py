@@ -24,12 +24,34 @@ def financial_settle_view(request, proposal_id):
     if participant:
         my_fin = calculate_participant_financials(participant)
     else:
-        # Admin viewing
-        first_p = proposal.participants.first()
-        my_fin = calculate_participant_financials(first_p) if first_p else None
+        # Admin/Chief Warden viewing: allow selecting any participant via ?participant_id= or default to first unsettled
+        selected_pid = request.GET.get('participant_id') or request.POST.get('participant_id')
+        selected_p = None
+        if selected_pid and str(selected_pid).isdigit():
+            selected_p = proposal.participants.filter(id=int(selected_pid)).first()
+        if not selected_p:
+            for p in proposal.participants.all():
+                if not calculate_participant_financials(p)['is_settled']:
+                    selected_p = p
+                    break
+        if not selected_p:
+            selected_p = proposal.participants.first()
+        my_fin = calculate_participant_financials(selected_p) if selected_p else None
 
     if request.method == 'POST' and 'simulate_payment' in request.POST:
-        target_student = participant.student if participant else get_object_or_404(proposal.participants.all(), id=request.POST.get('participant_id')).student
+        if proposal.status not in ['APPROVED_BY_WARDENS', 'PAYMENT_PENDING']:
+            messages.error(request, "Settlement is not available at the proposal's current stage.")
+            return redirect('proposal_detail', proposal_id=proposal.id)
+
+        if participant:
+            target_student = participant.student
+        else:
+            pid = request.POST.get('participant_id')
+            if not pid or not str(pid).isdigit():
+                messages.error(request, "Please select a valid participant to settle.")
+                return redirect('financial_settle', proposal_id=proposal.id)
+            target_student = get_object_or_404(proposal.participants.all(), id=int(pid)).student
+
         ok, msg = process_simulated_payment(proposal, target_student, user, test_gateway_ref="TEST-SIM")
         if ok:
             messages.success(request, msg)

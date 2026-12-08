@@ -13,19 +13,27 @@
         <form method="post" action="{% url 'propose_direct_exchange' %}">
           {% csrf_token %}
 
+          {% if selected_target %}
+            <div class="alert alert-info py-2 px-3 small mb-3">
+              <i class="bi bi-person-check-fill me-1"></i>
+              Pre-selected Partner: <b>{{ selected_target.full_name }}</b> ({{ selected_target.user.username }} / {{ selected_target.registration_number }}) &mdash; Bed <b>{{ selected_target.current_bed.full_code }}</b>
+            </div>
+          {% endif %}
+
           <div class="mb-3">
             <label class="form-label fw-bold small text-navy">Select Exchange Partner</label>
-            <select name="target_student_id" class="form-select" required size="8">
+            <input type="text" id="candidateSearch" class="form-control form-control-sm mb-2" placeholder="Filter by name, username (e.g. student_rahul), registration no, or bed (e.g. H001-101-B1)...">
+            <select name="target_student_id" id="targetStudentSelect" class="form-select" required size="8">
               <option value="" {% if not selected_target_id %}selected{% endif %} disabled>-- Select a fellow student --</option>
               {% for cand in candidates %}
                 <option value="{{ cand.id }}" {% if cand.id == selected_target_id %}selected{% endif %}>
-                  {{ cand.full_name }} ({{ cand.student_id }}) — Current: {{ cand.current_bed.full_code }} [{{ cand.current_room.category.name }}] ({{ cand.current_hostel.name }})
+                  {{ cand.full_name }} ({{ cand.user.username }} | {{ cand.registration_number }}) — Current: {{ cand.current_bed.full_code }} [{{ cand.current_room.category.name }}] ({{ cand.current_hostel.name }})
                 </option>
               {% empty %}
                 <option disabled>No candidate students available.</option>
               {% endfor %}
             </select>
-            <small class="text-muted">Showing eligible students of same gender ({{ student.gender }}).</small>
+            <small class="text-muted">Showing {{ candidates|length }} eligible students of same gender ({{ student.gender }}).</small>
           </div>
 
           <div class="mb-4">
@@ -46,5 +54,15 @@
     </div>
   </div>
 </div>
+<script>
+  document.getElementById('candidateSearch')?.addEventListener('input', function () {
+    const q = this.value.trim().toLowerCase();
+    const select = document.getElementById('targetStudentSelect');
+    for (const opt of select.options) {
+      if (!opt.value) continue;
+      opt.hidden = q && !opt.text.toLowerCase().includes(q);
+    }
+  });
+</script>
 {% endblock %}
 

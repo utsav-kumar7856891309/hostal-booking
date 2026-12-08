@@ -34,7 +34,13 @@
           <div>
             <h4 class="fw-bold text-dark mb-0" style="font-size: 1.25rem;">Exchange Approval Queue</h4>
             <p class="text-muted small mb-0">
-              Hostel Authority: <b class="text-dark">{{ hostel.name }} ({{ hostel.code }})</b> &bull; Review, approve or reject room exchange proposals.
+              Hostel Authority:
+              {% if hostel %}
+                <b class="text-dark">{{ hostel.name }} ({{ hostel.code }})</b>
+              {% else %}
+                <b class="text-dark">All Hostels (University-Wide)</b>
+              {% endif %}
+              &bull; Review, approve or reject room exchange proposals.
             </p>
           </div>
         </div>
@@ -44,8 +50,11 @@
           <div class="d-flex align-items-center gap-2">
             <span class="small text-muted fw-bold">Hostel:</span>
             <div class="btn-group" role="group">
+              <a href="?" class="btn btn-sm {% if not hostel %}btn-primary{% else %}btn-outline-secondary{% endif %}">
+                All
+              </a>
               {% for h in all_hostels %}
-                <a href="?hostel={{ h.code }}" class="btn btn-sm {% if h.code == hostel.code %}btn-primary{% else %}btn-outline-secondary{% endif %}">
+                <a href="?hostel={{ h.code }}" class="btn btn-sm {% if hostel and h.code == hostel.code %}btn-primary{% else %}btn-outline-secondary{% endif %}">
                   {{ h.code }}
                 </a>
               {% endfor %}
@@ -132,7 +141,7 @@
             <i class="bi bi-check2-all"></i>
           </div>
           <h6 class="fw-bold text-dark">No Pending Exchange Approvals</h6>
-          <p class="small text-muted mb-0">All room exchange proposals affecting {{ hostel.name }} have been reviewed.</p>
+          <p class="small text-muted mb-0">All room exchange proposals affecting {% if hostel %}{{ hostel.name }}{% else %}campus hostels{% endif %} have been reviewed.</p>
         </div>
       {% endif %}
     </div>
